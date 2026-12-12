@@ -21,12 +21,14 @@ struct blkdev_t {
     void *prv;
 };
 
-int blockdev_register(struct blkdev_t *dev);
-struct blkdev_t *blockdev_find(const char *name);
+struct blkdev_t *first_blkdev();
+struct blkdev_t *find_blockdev(const char *name);
+int register_blkdev(struct blkdev_t *blkdev);
+void unregister_blkdev(struct blkdev_t *blkdev);
+
 
 int blkdev_read(struct blkdev_t *dev, uint64_t lba, uint32_t count, void *buf);
 int blkdev_write(struct blkdev_t *dev, uint64_t lba, uint32_t count, const void *buf);
-
 
 #ifdef __cplusplus
 }

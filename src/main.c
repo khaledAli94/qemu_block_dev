@@ -38,23 +38,21 @@ uint8_t buf_read[512] __attribute__((aligned(32)));
 uint8_t buf_write[1024] __attribute__((aligned(32)));
 
 int main(void) {
-    struct sdhci_device sd0 = {0};
-    struct blkdev_t   sd0_bdev;
-    struct fat_fs_t     fs;
-    struct fat_file_t   file;
+    struct fat_fs_t   fs;
+    struct fat_file_t file;
     int res;
 
     printf("\r\n=== FAT DECOUPLED BLOCKDEV  ===\r\n");
 
     // 0. Initialize Hardware Driver & Register Block Device
     printf("[0/4] Initializing SDHCI Block Device...\r\n");
-    res = sdhc_init(&sd0, &sd0_bdev);
+    res = sdhc_init();
     if (res != 0) {
         printf("FAIL: sdhc_init error code %d\r\n", res);
         return -1;
     }
 
-    struct blkdev_t *bdev = blockdev_find("sdhc0");
+    struct blkdev_t *bdev = find_blockdev("sdhc0");
     if (!bdev) {
         printf("FAIL: blockdev 'sdhc0' not found in registry\r\n");
         return -1;

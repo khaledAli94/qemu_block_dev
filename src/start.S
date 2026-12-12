@@ -42,7 +42,6 @@ reset_handler:
     /* Load stack pointer to the end of RAM (approx 128MB offset from base) */
     ldr sp, =_stack_top
     bl sys_uart_init
-    @ bl malloc_init
     bl main
     wfi
     b .
