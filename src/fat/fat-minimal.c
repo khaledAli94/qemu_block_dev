@@ -1,16 +1,4 @@
 #include <fat.h>
-#include <sdhc.h>
-#include <cache.h>
-
-// Internal MBR Partition Entry Structure
-struct mbr_partition_entry_t {
-    uint8_t  status;
-    uint8_t  chs_start[3];
-    uint8_t  type;
-    uint8_t  chs_end[3];
-    uint32_t lba_start;
-    uint32_t sector_count;
-} __attribute__((packed));
 
 // --- Internal Helpers ---
 static void format_83_name(const char *path, int len, char *dest) {
@@ -34,9 +22,7 @@ uint8_t lfn_checksum(const uint8_t *short_name) {
     return sum;
 }
 
-// Generate a DOS 8.3 short name from a long name.
-// Returns 0 on success, -1 if name is invalid.
-// Example: "480x272bmp24.bmp" -> "480X27~1.BMP"
+// Generate a DOS 8.3 short name from a long name .e.g. "480x272bmp24.bmp" -> "480X27~1.BMP"
 int lfn_generate_short_name(const char *long_name, char *short_name, uint8_t *out_checksum) {
     char name_part[9] = {0};
     char ext_part[4] = {0};
@@ -76,7 +62,6 @@ int lfn_generate_short_name(const char *long_name, char *short_name, uint8_t *ou
 }
 
 // Parse a single LFN entry, extract up to 13 UTF-16 characters.
-// Returns number of chars added, or -1 if invalid.
 int lfn_parse_entry(const struct fat_lfn_entry_t *lfn, char *name_buf, int *seq, uint8_t *out_checksum) {
     if (lfn->attr != 0x0F) return -1;
     *out_checksum = lfn->checksum;
@@ -87,17 +72,20 @@ int lfn_parse_entry(const struct fat_lfn_entry_t *lfn, char *name_buf, int *seq,
     
     int count = 0;
     for (int i = 0; i < 5; i++) {
-        uint16_t ch = lfn->name_utf16_1[i];
+        uint16_t ch;
+        memcpy(&ch, &lfn->name_utf16_1[i], sizeof(ch));
         if (ch == 0) break;
         name_buf[count++] = (char)(ch & 0xFF);
     }
     for (int i = 0; i < 6; i++) {
-        uint16_t ch = lfn->name_utf16_2[i];
+        uint16_t ch;
+        memcpy(&ch, &lfn->name_utf16_2[i], sizeof(ch));
         if (ch == 0) break;
         name_buf[count++] = (char)(ch & 0xFF);
     }
     for (int i = 0; i < 2; i++) {
-        uint16_t ch = lfn->name_utf16_3[i];
+        uint16_t ch;
+        memcpy(&ch, &lfn->name_utf16_3[i], sizeof(ch));
         if (ch == 0) break;
         name_buf[count++] = (char)(ch & 0xFF);
     }
@@ -122,7 +110,6 @@ void lfn_write_entry(uint8_t *sector, int entry_index, int seq, const uint16_t *
 }
 
 // Convert UTF-8 to UTF-16 (simplified – ASCII only)
-// Returns number of UTF-16 chars written.
 int lfn_utf8_to_utf16(const char *utf8, uint16_t *utf16, int max_chars) {
     int len = 0;
     while (*utf8 && len < max_chars) {
@@ -140,12 +127,10 @@ static uint32_t get_next_cluster(struct fat_fs_t *fs, uint32_t current_cluster) 
 
     if (fs->cached_fat_sector != fat_sector) {
         if (fs->fat_dirty) {
-            cache_clean(fs->fat_buffer, 512);
-            sd_write_block(fs->cached_fat_sector, fs->fat_buffer);
+            blkdev_write(fs->bdev, fs->cached_fat_sector, 1, fs->fat_buffer);
             fs->fat_dirty = 0;
         }
-        if (sd_read_block(fat_sector, fs->fat_buffer) != 0) return (entry_size == 2) ? FAT16_EOF : FAT32_EOF;
-        cache_invalidate(fs->fat_buffer, 512);
+        if (blkdev_read(fs->bdev, fat_sector, 1, fs->fat_buffer) != 0) return (entry_size == 2) ? FAT16_EOF : FAT32_EOF;
         fs->cached_fat_sector = fat_sector;
     }
 
@@ -166,11 +151,9 @@ static int set_next_cluster(struct fat_fs_t *fs, uint32_t current_cluster, uint3
 
     if (fs->cached_fat_sector != fat_sector) {
         if (fs->fat_dirty) {
-            cache_clean(fs->fat_buffer, 512);
-            sd_write_block(fs->cached_fat_sector, fs->fat_buffer);
+            blkdev_write(fs->bdev, fs->cached_fat_sector, 1, fs->fat_buffer);
         }
-        if (sd_read_block(fat_sector, fs->fat_buffer) != 0) return -1;
-        cache_invalidate(fs->fat_buffer, 512);
+        if (blkdev_read(fs->bdev, fat_sector, 1, fs->fat_buffer) != 0) return -1;
         fs->cached_fat_sector = fat_sector;
     }
 
@@ -182,8 +165,7 @@ static int set_next_cluster(struct fat_fs_t *fs, uint32_t current_cluster, uint3
         *entry = (*entry & 0xF0000000) | (next_cluster & 0x0FFFFFFF);
     }
     fs->fat_dirty = 1;
-    cache_clean(fs->fat_buffer, 512);
-    return sd_write_block(fat_sector, fs->fat_buffer);
+    return blkdev_write(fs->bdev, fat_sector, 1, fs->fat_buffer);
 }
 
 static uint32_t find_free_cluster(struct fat_fs_t *fs) {
@@ -200,21 +182,23 @@ uint32_t fat_cluster_to_lba(struct fat_fs_t *fs, uint32_t cluster) {
     return fs->data_start_lba + ((cluster - 2) * fs->sectors_per_cluster);
 }
 
-int fat_mount(struct fat_fs_t *fs) {
+int fat_mount(struct fat_fs_t *fs, struct blkdev_t *bdev) {
+    if (!fs || !bdev || !bdev->read) return -1;
+    fs->bdev = bdev;
+
     uint8_t buffer[512] __attribute__((aligned(32)));
     uint32_t partition_lba = 0;
     int is_fat32 = 0;
 
     // 1. Read MBR (sector 0)
-    if (sd_read_block(0, buffer) != 0) return -1;
-    cache_invalidate(buffer, 512);
+    if (blkdev_read(fs->bdev, 0, 1, buffer) != 0) return -1;
 
     struct fat_bootsector_t *bpb = (struct fat_bootsector_t *)buffer;
 
     // 2. Check if sector 0 is a boot sector or MBR
     if (bpb->bytes_per_sector != 512) {
         // It's an MBR with partition table
-        struct mbr_partition_entry_t *part = (struct mbr_partition_entry_t *)(buffer + 0x1BE);
+        struct partition_entry_t *part = (struct partition_entry_t *)(buffer + 0x1BE);
         int found = 0;
         for (int i = 0; i < 4; i++) {
             uint8_t type = part[i].type;
@@ -226,8 +210,7 @@ int fat_mount(struct fat_fs_t *fs) {
             }
         }
         if (!found) return -2;
-        if (sd_read_block(partition_lba, buffer) != 0) return -3;
-        cache_invalidate(buffer, 512);
+        if (blkdev_read(fs->bdev, partition_lba, 1, buffer) != 0) return -3;
         bpb = (struct fat_bootsector_t *)buffer;
         if (bpb->bytes_per_sector != 512) return -4;
     }
@@ -367,8 +350,7 @@ int fat_open(struct fat_fs_t *fs, const char *path, struct fat_file_t *out) {
         if (curr_cluster == 0) {
             for (uint32_t s = 0; s < fs->root_dir_sectors; s++) {
                 uint8_t buffer[512] __attribute__((aligned(32)));
-                if (sd_read_block(fs->root_dir_lba + s, buffer) != 0) break;
-                cache_invalidate(buffer, 512);
+                if (blkdev_read(fs->bdev, fs->root_dir_lba + s, 1, buffer) != 0) break;
                 PROCESS_SECTOR(fs->root_dir_lba + s, buffer);
             }
         } else {
@@ -378,8 +360,7 @@ int fat_open(struct fat_fs_t *fs, const char *path, struct fat_file_t *out) {
                 uint32_t lba = fat_cluster_to_lba(fs, search_cluster);
                 for (uint32_t s = 0; s < fs->sectors_per_cluster; s++) {
                     uint8_t buffer[512] __attribute__((aligned(32)));
-                    if (sd_read_block(lba + s, buffer) != 0) return -1;
-                    cache_invalidate(buffer, 512);
+                    if (blkdev_read(fs->bdev, lba + s, 1, buffer) != 0) return -1;
                     PROCESS_SECTOR(lba + s, buffer);
                 }
                 search_cluster = get_next_cluster(fs, search_cluster);
@@ -409,8 +390,7 @@ int fat_open(struct fat_fs_t *fs, const char *path, struct fat_file_t *out) {
 static int find_free_entry_in_root(struct fat_fs_t *fs, uint32_t *out_sector, uint32_t *out_offset) {
     for (uint32_t s = 0; s < fs->root_dir_sectors; s++) {
         uint8_t buffer[512] __attribute__((aligned(32)));
-        if (sd_read_block(fs->root_dir_lba + s, buffer) != 0) continue;
-        cache_invalidate(buffer, 512);
+        if (blkdev_read(fs->bdev, fs->root_dir_lba + s, 1, buffer) != 0) continue;
         struct fat_dir_entry_t *entries = (struct fat_dir_entry_t *)buffer;
         for (int i = 0; i < 16; i++) {
             if (entries[i].name[0] == 0x00 || entries[i].name[0] == 0xE5) {
@@ -431,8 +411,7 @@ static int find_free_entry_in_cluster(struct fat_fs_t *fs, uint32_t dir_cluster,
         uint32_t lba = fat_cluster_to_lba(fs, cluster);
         for (uint32_t s = 0; s < fs->sectors_per_cluster; s++) {
             uint8_t buffer[512] __attribute__((aligned(32)));
-            if (sd_read_block(lba + s, buffer) != 0) continue;
-            cache_invalidate(buffer, 512);
+            if (blkdev_read(fs->bdev, lba + s, 1, buffer) != 0) continue;
             struct fat_dir_entry_t *entries = (struct fat_dir_entry_t *)buffer;
             for (int i = 0; i < 16; i++) {
                 if (entries[i].name[0] == 0x00 || entries[i].name[0] == 0xE5) {
@@ -509,8 +488,7 @@ int fat_create(struct fat_fs_t *fs, const char *path, struct fat_file_t *out) {
         // FAT16 root directory
         for (uint32_t s = 0; s < fs->root_dir_sectors && !found; s++) {
             uint8_t buffer[512] __attribute__((aligned(32)));
-            if (sd_read_block(fs->root_dir_lba + s, buffer) != 0) break;
-            cache_invalidate(buffer, 512);
+            if (blkdev_read(fs->bdev, fs->root_dir_lba + s, 1, buffer) != 0) break;
             struct fat_dir_entry_t *entries = (struct fat_dir_entry_t*)buffer;
             for (int i = 0; i <= 16 - total_slots_needed; i++) {
                 int free_count = 0;
@@ -545,10 +523,9 @@ int fat_create(struct fat_fs_t *fs, const char *path, struct fat_file_t *out) {
     // Clear the cluster
     uint8_t zero_sector[512] __attribute__((aligned(32)));
     memset(zero_sector, 0, 512);
-    cache_clean(zero_sector, 512);
     uint32_t lba = fat_cluster_to_lba(fs, new_cluster);
     for (uint32_t i = 0; i < fs->sectors_per_cluster; i++) {
-        sd_write_block(lba + i, zero_sector);
+        blkdev_write(fs->bdev, lba + i, 1, zero_sector);
     }
 
     // Write LFN entries (if needed) in reverse order
@@ -568,19 +545,16 @@ int fat_create(struct fat_fs_t *fs, const char *path, struct fat_file_t *out) {
             // Read the sector containing this LFN slot
             uint32_t sector_lba = free_sector; // all slots in same sector (assuming contiguous within sector)
             uint8_t sector_buf[512] __attribute__((aligned(32)));
-            if (sd_read_block(sector_lba, sector_buf) != 0) return -7;
-            cache_invalidate(sector_buf, 512);
+            if (blkdev_read(fs->bdev, sector_lba, 1, sector_buf) != 0) return -7;
             lfn_write_entry(sector_buf, start_index + i, seq, chunk, checksum);
-            cache_clean(sector_buf, 512);
-            sd_write_block(sector_lba, sector_buf);
+            blkdev_write(fs->bdev, sector_lba, 1, sector_buf);
             lfn_seq++;
         }
     }
 
     // Write the short name directory entry
     uint8_t sector_buf[512] __attribute__((aligned(32)));
-    if (sd_read_block(free_sector, sector_buf) != 0) return -8;
-    cache_invalidate(sector_buf, 512);
+    if (blkdev_read(fs->bdev, free_sector, 1, sector_buf) != 0) return -8;
     struct fat_dir_entry_t *d = (struct fat_dir_entry_t*)(sector_buf + free_offset);
     memset(d, 0, 32);
     memcpy(d->name, short_name, 11);
@@ -588,8 +562,7 @@ int fat_create(struct fat_fs_t *fs, const char *path, struct fat_file_t *out) {
     d->cluster_hi = (uint16_t)(new_cluster >> 16);
     d->cluster_lo = (uint16_t)(new_cluster & 0xFFFF);
     d->size = 0;
-    cache_clean(sector_buf, 512);
-    sd_write_block(free_sector, sector_buf);
+    blkdev_write(fs->bdev, free_sector, 1, sector_buf);
 
     // Initialize output file
     out->start_cluster = new_cluster;
@@ -619,12 +592,10 @@ int fat_read(struct fat_fs_t *fs, struct fat_file_t *file, void *buf, uint32_t s
         int is_aligned = (((uintptr_t)ptr & 0x3) == 0);
 
         if (byte_idx == 0 && size >= 512 && is_aligned) {
-            if (sd_read_block(lba, ptr) != 0) break;
-            cache_invalidate(ptr, 512);
+            if (blkdev_read(fs->bdev, lba, 1, ptr) != 0) break;
             ptr += 512; size -= 512; file->position += 512; bytes_read += 512;
         } else {
-            if (sd_read_block(lba, scratch) != 0) break;
-            cache_invalidate(scratch, 512);
+            if (blkdev_read(fs->bdev, lba, 1, scratch) != 0) break;
             uint32_t chunk = 512 - byte_idx;
             if (chunk > size) chunk = size;
             memcpy(ptr, scratch + byte_idx, chunk);
@@ -654,20 +625,17 @@ int fat_write(struct fat_fs_t *fs, struct fat_file_t *file, const void *buf, uin
             uint32_t eoc = (fs->fat_entry_size == 2) ? FAT16_EOF : FAT32_EOF;
             set_next_cluster(fs, new_c, eoc);
             memset(scratch, 0, 512);
-            cache_clean(scratch, 512);
             uint32_t lba = fat_cluster_to_lba(fs, new_c);
-            for (uint32_t i = 0; i < fs->sectors_per_cluster; i++) sd_write_block(lba + i, scratch);
+            for (uint32_t i = 0; i < fs->sectors_per_cluster; i++) blkdev_write(fs->bdev, lba + i, 1, scratch);
             file->start_cluster = new_c;
             file->current_cluster = new_c;
 
             // Update directory entry
-            if (sd_read_block(file->dir_sector, scratch) == 0) {
-                cache_invalidate(scratch, 512);
+            if (blkdev_read(fs->bdev, file->dir_sector, 1, scratch) == 0) {
                 struct fat_dir_entry_t *d = (struct fat_dir_entry_t *)(scratch + file->dir_offset);
                 d->cluster_hi = (uint16_t)(new_c >> 16);
                 d->cluster_lo = (uint16_t)(new_c & 0xFFFF);
-                cache_clean(scratch, 512);
-                sd_write_block(file->dir_sector, scratch);
+                blkdev_write(fs->bdev, file->dir_sector, 1, scratch);
             }
         }
 
@@ -677,18 +645,15 @@ int fat_write(struct fat_fs_t *fs, struct fat_file_t *file, const void *buf, uin
         uint32_t lba = fat_cluster_to_lba(fs, file->current_cluster) + sector_idx;
 
         if (byte_idx != 0 || size < 512) {
-            sd_read_block(lba, scratch);
-            cache_invalidate(scratch, 512);
+            blkdev_read(fs->bdev, lba, 1, scratch);
             uint32_t chunk = 512 - byte_idx;
             if (chunk > size) chunk = size;
             memcpy(scratch + byte_idx, ptr, chunk);
-            cache_clean(scratch, 512);
-            sd_write_block(lba, scratch);
+            blkdev_write(fs->bdev, lba, 1, scratch);
             ptr += chunk; size -= chunk; file->position += chunk; bytes_written += chunk;
         } else {
             memcpy(scratch, ptr, 512);
-            cache_clean(scratch, 512);
-            sd_write_block(lba, scratch);
+            blkdev_write(fs->bdev, lba, 1, scratch);
             ptr += 512; size -= 512; file->position += 512; bytes_written += 512;
         }
 
@@ -702,9 +667,8 @@ int fat_write(struct fat_fs_t *fs, struct fat_file_t *file, const void *buf, uin
                 set_next_cluster(fs, new_c, eoc);
                 file->current_cluster = new_c;
                 memset(scratch, 0, 512);
-                cache_clean(scratch, 512);
                 uint32_t lba_next = fat_cluster_to_lba(fs, new_c);
-                for (uint32_t i = 0; i < fs->sectors_per_cluster; i++) sd_write_block(lba_next + i, scratch);
+                for (uint32_t i = 0; i < fs->sectors_per_cluster; i++) blkdev_write(fs->bdev, lba_next + i, 1, scratch);
             } else {
                 file->current_cluster = next;
             }
@@ -713,12 +677,10 @@ int fat_write(struct fat_fs_t *fs, struct fat_file_t *file, const void *buf, uin
 
     if (file->position > file->size) {
         file->size = file->position;
-        sd_read_block(file->dir_sector, scratch);
-        cache_invalidate(scratch, 512);
+        blkdev_read(fs->bdev, file->dir_sector, 1, scratch);
         struct fat_dir_entry_t *d = (struct fat_dir_entry_t *)(scratch + file->dir_offset);
         d->size = file->size;
-        cache_clean(scratch, 512);
-        sd_write_block(file->dir_sector, scratch);
+        blkdev_write(fs->bdev, file->dir_sector, 1, scratch);
     }
     return bytes_written;
 }
@@ -737,8 +699,7 @@ int fat_seek(struct fat_fs_t *fs, struct fat_file_t *file, uint32_t offset) {
 int fat_close(struct fat_fs_t *fs, struct fat_file_t *file) {
     (void)file;
     if (fs->fat_dirty) {
-        cache_clean(fs->fat_buffer, 512);
-        sd_write_block(fs->cached_fat_sector, fs->fat_buffer);
+        blkdev_write(fs->bdev, fs->cached_fat_sector, 1, fs->fat_buffer);
         fs->fat_dirty = 0;
     }
     return 0;
