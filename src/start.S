@@ -1,5 +1,5 @@
 /*
-qemu-system-arm -cpu cortex-a7 -m 1G -M orangepi-pc  -nographic -kernel ./bootloader.elf -s -S -serial mon:stdio -sd ../sdcard.img \
+qemu-system-arm -cpu cortex-a7 -m 1G -M orangepi-pc -nographic -kernel ./bootloader.elf -s -S -serial mon:stdio -sd ../sdcard.img \
  -trace enable=allwinner_sdhost_read \
  -trace enable=allwinner_sdhost_write \
  -trace enable=allwinner_sdhost_update_irq \
@@ -30,10 +30,19 @@ _start:
     b   .             // 0x1C FIQ
 
 reset_handler:
+
+	/* Enable neon/vfp unit */
+	mrc p15, 0, r0, c1, c0, 2
+	orr r0, r0, #(0xf << 20)
+	mcr p15, 0, r0, c1, c0, 2
+	isb
+	mov r0, #0x40000000
+	vmsr fpexc, r0
+
     /* Load stack pointer to the end of RAM (approx 128MB offset from base) */
     ldr sp, =_stack_top
     bl sys_uart_init
-    bl malloc_init
-    bl sd_init
+    @ bl malloc_init
     bl main
+    wfi
     b .
