@@ -27,13 +27,6 @@
 *.vscode
 *.img
 
-*makefile
-info.md
+/src/sdhc-qemu
 /docs
 /tmp
-
-/src/sdhc-qemu
-/src/libc
-/src/libarm
-
-capture_sdimg.md
