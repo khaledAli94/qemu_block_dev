@@ -1,10 +1,16 @@
-#ifndef FAT_H
-#define FAT_H
+#ifndef __FAT_H__
+#define __FAT_H__
 
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
 
+
+#ifdef __cplusplus
+extern "C" {
+    #endif
+    
+#include <blkdev.h>
 
 #define FAT16_EOF 0xFFF8
 #define FAT32_EOF 0x0FFFFFFF
@@ -15,6 +21,16 @@ SFN short file name , LFN long file name
 illigal SFN (8.3) Forbidden chars
 " * / : < > ? \ [ ] | . , ; = +  
 */
+
+// Internal MBR Partition Entry Structure
+struct mbr_partition_entry_t {
+    uint8_t  status;
+    uint8_t  chs_start[3];
+    uint8_t  type;
+    uint8_t  chs_end[3];
+    uint32_t lba_start;
+    uint32_t sector_count;
+} __attribute__((packed));
 
 // --- On-Disk Structures ---
 struct fat_lfn_entry_t {
@@ -122,6 +138,7 @@ struct fat_dir_entry_t {
 
 // --- Runtime Structures ---
 struct fat_fs_t {
+    struct blkdev_t *bdev;
     uint32_t fat_start_lba;
     uint32_t data_start_lba;
     uint32_t root_dir_lba;          // LBA of root directory (FAT16 only)
@@ -158,9 +175,9 @@ int lfn_parse_entry(const struct fat_lfn_entry_t *lfn, char *name_buf, int *seq,
 void lfn_write_entry(uint8_t *sector, int entry_index, int seq, const uint16_t *name_chars, uint8_t checksum);
 int lfn_utf8_to_utf16(const char *utf8, uint16_t *utf16, int max_chars);
 
-// --- API ---
+// --- mounting API ---
 
-int fat_mount(struct fat_fs_t *fs);
+int fat_mount(struct fat_fs_t *fs, struct blkdev_t *bdev);
 int fat_open(struct fat_fs_t *fs, const char *path, struct fat_file_t *out);
 int fat_read(struct fat_fs_t *fs, struct fat_file_t *file, void *buf, uint32_t size);
 int fat_write(struct fat_fs_t *fs, struct fat_file_t *file, const void *buf, uint32_t size);
@@ -168,7 +185,10 @@ int fat_seek(struct fat_fs_t *fs, struct fat_file_t *file, uint32_t offset);
 int fat_close(struct fat_fs_t *fs, struct fat_file_t *file);
 
 uint32_t fat_cluster_to_lba(struct fat_fs_t *fs, uint32_t cluster);
-
 int fat_create(struct fat_fs_t *fs, const char *path, struct fat_file_t *out);
 
-#endif // FAT_H
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* __FAT_H__ */
