@@ -1,4 +1,5 @@
 #include <stdint.h>
+#include <malloc.h>
 #include "sdhc.h"
 #include "fat.h"
 #include "uart.h"

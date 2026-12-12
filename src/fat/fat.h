@@ -3,7 +3,18 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <string.h>
 
+
+#define FAT16_EOF 0xFFF8
+#define FAT32_EOF 0x0FFFFFFF
+#define FAT_FREE 0x00000000
+
+/* 
+SFN short file name , LFN long file name
+illigal SFN (8.3) Forbidden chars
+" * / : < > ? \ [ ] | . , ; = +  
+*/
 
 // --- On-Disk Structures ---
 struct fat_lfn_entry_t {
@@ -17,6 +28,7 @@ struct fat_lfn_entry_t {
     uint16_t name_utf16_3[2];
 } __attribute__ ((packed));
 
+/* 16 byte */
 struct partition_entry_t {
     uint8_t  status;
     uint8_t  chs_start[3];
@@ -77,7 +89,7 @@ struct fat_bootsector_t {
     uint16_t root_entry_count;      // 0x11
     uint16_t total_sectors_16;      // 0x13
     uint8_t  media_type;            // 0x15
-    uint16_t fat_size_16;           // 0x16 // sectors_per_fat 0xee
+    uint16_t fat_size_16;           // 0x16 // sectors_per_fat FAT12/16 0xee
     uint16_t sectors_per_track;     // 0x18
     uint16_t num_heads;             // 0x1A
     uint32_t hidden_sectors;        // 0x1C
@@ -92,6 +104,7 @@ struct fat_bootsector_t {
     uint16_t signature;          // 0x1FE (0xAA55)
 } __attribute__((packed));
 
+/* 32 bytes */
 struct fat_dir_entry_t {
     uint8_t  name[11];      // 8.3 format
     uint8_t  attr;
@@ -137,6 +150,14 @@ struct fat_file_t {
     uint32_t dir_offset;    // Offset within that sector
 };
 
+
+// LFN helpers
+uint8_t lfn_checksum(const uint8_t *short_name);
+int lfn_generate_short_name(const char *long_name, char *short_name, uint8_t *out_checksum);
+int lfn_parse_entry(const struct fat_lfn_entry_t *lfn, char *name_buf, int *seq, uint8_t *out_checksum);
+void lfn_write_entry(uint8_t *sector, int entry_index, int seq, const uint16_t *name_chars, uint8_t checksum);
+int lfn_utf8_to_utf16(const char *utf8, uint16_t *utf16, int max_chars);
+
 // --- API ---
 
 int fat_mount(struct fat_fs_t *fs);
@@ -149,4 +170,5 @@ int fat_close(struct fat_fs_t *fs, struct fat_file_t *file);
 uint32_t fat_cluster_to_lba(struct fat_fs_t *fs, uint32_t cluster);
 
 int fat_create(struct fat_fs_t *fs, const char *path, struct fat_file_t *out);
+
 #endif // FAT_H

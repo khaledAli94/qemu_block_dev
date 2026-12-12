@@ -24,16 +24,16 @@
 *:Zone.Identifier 
 
 #unwanted
+*.vscode
+*.img
+
 *makefile
 info.md
-*.h_
-*.c_
-*.makefile
-*.img
-*.vscode
+/docs
+/tmp
+
+/src/sdhc-qemu
+/src/libc
+/src/libarm
+
 capture_sdimg.md
-./src/sdhc.c
-./src/sdhc.h
-./src/malloc.c
-./src/malloc.h
-./src/lib1funcs.S
